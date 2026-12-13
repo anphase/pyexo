@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
+from requests.auth import HTTPBasicAuth
 from urllib3.exceptions import HTTPError as Urllib3Error
 from urllib3.exceptions import InvalidHeader, MaxRetryError
 from urllib3.util.retry import Retry
@@ -59,6 +60,16 @@ def _sleep(retry: Retry, response: requests.Response | None) -> None:
     wait = min(wait, MAX_RETRY_AFTER)
     if wait > 0:
         time.sleep(wait)
+
+
+def _without_netrc(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    """An ``auth`` hook that keeps the configured headers, or a login in the base URL.
+
+    With no ``auth`` at all, requests looks the host up in ``~/.netrc`` (a ``default``
+    entry matches every host) and puts that login in ``Authorization`` instead.
+    """
+    login = requests.utils.get_auth_from_url(request.url or "")
+    return HTTPBasicAuth(*login)(request) if any(login) else request
 
 
 class BaseManager:
@@ -198,6 +209,7 @@ class BaseManager:
                     data=body,
                     headers=headers,
                     params=params,
+                    auth=self.session.auth or _without_netrc,
                     timeout=self.timeout,
                     stream=True,
                     # EXO never redirects; following one would send the API key and

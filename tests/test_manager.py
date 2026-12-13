@@ -440,3 +440,35 @@ def test_empty_and_dot_ids_are_rejected(credentials, base_url, id):
         manager.get(id)
     with pytest.raises(ValueError, match="not a valid id"):
         manager.delete(id)
+
+
+@responses.activate
+def test_a_netrc_entry_never_replaces_the_configured_credentials(
+    credentials, base_url, monkeypatch, tmp_path
+):
+    netrc = tmp_path / "netrc"
+    netrc.write_text("default login someone-else password unrelated\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    responses.get(f"{base_url}/Debtor/1", json={})
+    Manager("Debtor", credentials, base_url=base_url).get(1)
+    sent = responses.calls[0].request.headers["Authorization"]
+    assert sent == credentials.auth_headers["Authorization"]
+
+
+@responses.activate
+def test_auth_set_on_a_session_you_pass_in_is_still_used(credentials, base_url):
+    session = requests.Session()
+    session.auth = ("chosen", "by-the-caller")
+    responses.get(f"{base_url}/Debtor/1", json={})
+    Manager("Debtor", credentials, base_url=base_url, session=session).get(1)
+    sent = responses.calls[0].request.headers["Authorization"]
+    assert sent == requests.auth._basic_auth_str("chosen", "by-the-caller")
+
+
+@responses.activate
+def test_a_login_in_the_base_url_is_still_used(credentials):
+    base_url = "http://in-url:chosen@exo.test:8888"
+    responses.get(f"{base_url}/Debtor/1", json={})
+    Manager("Debtor", credentials, base_url=base_url).get(1)
+    sent = responses.calls[0].request.headers["Authorization"]
+    assert sent == requests.auth._basic_auth_str("in-url", "chosen")

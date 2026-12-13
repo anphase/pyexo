@@ -59,3 +59,11 @@ def test_wrong_password_is_rejected(server: FakeExo) -> None:
     result = run_example(server, "list_debtors.py", EXO_PASSWORD="wrong")
     assert result.returncode != 0
     assert "401" in result.stderr or "nauthori" in result.stderr
+
+
+def test_a_netrc_entry_does_not_replace_the_account(server: FakeExo, tmp_path: Path) -> None:
+    netrc = tmp_path / "netrc"
+    netrc.write_text("default login someone-else password unrelated\n")
+    result = run_example(server, "list_debtors.py", NETRC=str(netrc))
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) == 2

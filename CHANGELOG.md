@@ -6,6 +6,10 @@ and the project uses [semantic versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-14: a `~/.netrc` entry no longer replaces the configured username and password. `requests`
+  looks the host up in `~/.netrc` when a request has no `auth`, and a `default` entry matches every host,
+  so that login was sent to the EXO server in place of the configured one. `auth` set on a session you
+  pass in, and a login in the base URL, are still used.
 - 2026-11-09: `get()` and `delete()` percent-encode the id, so an id taken from user input such as
   `../SalesOrder/1`, `1?status=0` or `1#x` stays one path segment and cannot rewrite the request.
   An id that genuinely contains `/` (a stock code like `ABC/123`) is now sent as `ABC%2F123`, which is
