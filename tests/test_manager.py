@@ -466,6 +466,21 @@ def test_auth_set_on_a_session_you_pass_in_is_still_used(credentials, base_url):
 
 
 @responses.activate
+def test_auth_a_session_refreshes_as_it_sends_is_the_one_sent(credentials, base_url):
+    class Refreshing(requests.Session):
+        def request(self, *args, **kwargs):
+            self.auth = ("chosen", "fresh")
+            return super().request(*args, **kwargs)
+
+    session = Refreshing()
+    session.auth = ("chosen", "stale")
+    responses.get(f"{base_url}/Debtor/1", json={})
+    Manager("Debtor", credentials, base_url=base_url, session=session).get(1)
+    sent = responses.calls[0].request.headers["Authorization"]
+    assert sent == requests.auth._basic_auth_str("chosen", "fresh")
+
+
+@responses.activate
 def test_a_login_in_the_base_url_is_still_used(credentials):
     base_url = "http://in-url:chosen@exo.test:8888"
     responses.get(f"{base_url}/Debtor/1", json={})

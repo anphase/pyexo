@@ -209,7 +209,9 @@ class BaseManager:
                     data=body,
                     headers=headers,
                     params=params,
-                    auth=self.session.auth or _without_netrc,
+                    # None leaves a session's own auth to requests, which reads it at
+                    # send time, so a session that refreshes it is not sent a stale one.
+                    auth=None if self.session.auth else _without_netrc,
                     timeout=self.timeout,
                     stream=True,
                     # EXO never redirects; following one would send the API key and
