@@ -1,15 +1,17 @@
 # Quality baselines
 
-Measured 2026-11-08 on `exo/` (Python 3.15, pytest-cov, radon). `scripts/ci-local.sh` fails if
-either number gets worse; raise the bar here and in the script's `MIN_COVERAGE` / `MAX_CC` when
-it improves, never lower it.
+Measured 2026-12-20 on `exo/` (Python 3.15.3, pytest-cov, Radon). `scripts/ci-local.sh` enforces
+the minimum line coverage and maximum cyclomatic complexity. When either baseline improves,
+tighten its threshold here and in the script.
 
 | Measure | Baseline | Ratchet |
 |---|---|---|
-| Line coverage (`pytest --cov=exo`) | 100% (387 statements, 0 missed) | `MIN_COVERAGE=100` |
-| Highest cyclomatic complexity of any function | 11 (`Credentials.__init__`, rank C) | `MAX_CC=11` |
-| Average cyclomatic complexity | 2.48 (rank A, 73 blocks) | not gated |
+| Line coverage (`pytest --cov=exo`) | 100% (397 statements, 0 missed) | `MIN_COVERAGE=100` |
+| Highest cyclomatic complexity | 11 (`Credentials.__init__` and `BaseManager._send`, rank C) | `MAX_CC=11` |
+| Average cyclomatic complexity | 2.49 (rank A, 75 blocks) | Informational |
 
-Next highest: `_send` 10, `_pages` 8, `_sleep` 6, `_request` 6 (all in `exo/basemanager.py`).
+The next highest scores are `_pages` at 8 and `_sleep` and `_request` at 6, all in
+`exo/basemanager.py`.
 
-Reproduce: `pip install -e '.[dev]'`, then `pytest --cov=exo` and `radon cc exo -s -a`.
+To reproduce the measurements, run `pip install -e '.[dev]'`, then `pytest --cov=exo` and
+`radon cc exo -s -a`.
