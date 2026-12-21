@@ -68,11 +68,19 @@ def _sleep(retry: Retry, response: requests.Response | None) -> None:
 
 
 def _cause(error: Exception) -> Exception:
-    """The urllib3 error under a requests one (what ``Retry`` counts), else the error."""
+    """The urllib3 error under a requests one (what ``Retry`` counts), else the error.
+
+    A session of the caller's may raise requests' ``ConnectTimeout`` with a message or
+    nothing under it; that becomes urllib3's connect error, so it is counted as one.
+    """
     cause = error.args[0] if error.args else None
     if isinstance(cause, MaxRetryError):
         cause = cause.reason
-    return cause or error
+    if isinstance(cause, Exception):
+        return cause
+    if isinstance(error, requests.ConnectTimeout):
+        return ConnectTimeoutError(str(error))
+    return error
 
 
 def _may_resend(retry: Retry, method: str, cause: Exception) -> bool:
@@ -84,8 +92,7 @@ def _may_resend(retry: Retry, method: str, cause: Exception) -> bool:
     """
     if isinstance(cause, ProxyError):
         cause = cause.original_error
-    # requests' own: a session of the caller's may raise it with no urllib3 error under it.
-    if isinstance(cause, ConnectTimeoutError | requests.ConnectTimeout):
+    if isinstance(cause, ConnectTimeoutError):
         return True
     allowed = retry.allowed_methods
     return not allowed or method.upper() in allowed

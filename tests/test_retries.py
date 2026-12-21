@@ -226,8 +226,11 @@ def test_connect_errors_are_retried_then_raised(credentials, sleeps, call):
     assert sleeps == [2]  # two retries: none before the first, then 1 * 2
 
 
-@pytest.mark.parametrize("cause", [(ConnectTimeoutError("timed out"),), ()])
-def test_a_post_is_sent_again_after_a_connect_timeout(credentials, monkeypatch, cause):
+@pytest.mark.parametrize("cause", [(ConnectTimeoutError("timed out"),), ("timed out",), ()])
+@pytest.mark.parametrize("retries, sends", [(2, 3), (Retry(2, connect=0), 1)])
+def test_a_post_is_sent_again_after_a_connect_timeout(
+    credentials, monkeypatch, cause, retries, sends
+):
     sent = []
 
     def request(self, *args, **kwargs):
@@ -235,14 +238,32 @@ def test_a_post_is_sent_again_after_a_connect_timeout(credentials, monkeypatch, 
         raise requests.exceptions.ConnectTimeout(*cause)
 
     monkeypatch.setattr(requests.Session, "request", request)
-    with Exo(credentials, base_url="http://exo.test", retries=2) as exo:
+    with Exo(credentials, base_url="http://exo.test", retries=retries) as exo:
         with pytest.raises(requests.exceptions.ConnectTimeout):
             save(exo)
-    assert len(sent) == 3
+    assert len(sent) == sends  # counted as a connect error, so connect=0 stops it
+
+
+@pytest.mark.parametrize("call, sends", [(get, 3), (save, 1)])
+def test_an_error_with_no_urllib3_cause_is_retried_by_method(
+    credentials, monkeypatch, sleeps, call, sends
+):
+    sent = []
+
+    def request(self, *args, **kwargs):
+        sent.append(args)
+        raise requests.exceptions.ConnectionError("connection reset")
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    with Exo(credentials, base_url="http://exo.test", retries=2) as exo:
+        with pytest.raises(requests.exceptions.ConnectionError):
+            call(exo)
+    assert len(sent) == sends
 
 
 def test_a_post_is_sent_again_when_the_proxy_cannot_be_reached(credentials, server, sleeps):
     session = requests.Session()
+    session.trust_env = False  # an HTTP_PROXY in the environment would win over this one
     session.proxies = {"http": f"http://127.0.0.1:{closed_port()}"}
     with Exo(credentials, base_url=server, session=session, retries=2) as exo:
         with pytest.raises(requests.exceptions.ProxyError):
