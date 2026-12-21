@@ -1,0 +1,287 @@
+# pyexo: a Python client for the MYOB EXO REST API (local, remote and cloud installs).
+#
+# This file says what the library promises today and the decisions it makes, in Nzira
+# (https://nzira.dev). Every promise below is something the code, README or tests already
+# show. Check it with `nzira check nzira` and `nzira drift nzira --repo .` (see README.md).
+#
+# Bindings: a task's handler names a module-level function under exo/ (nzira.json maps the
+# `exo` prefix to exo/). Most of the client is methods on Exo and BaseManager, which drift
+# cannot bind yet, so those features carry promises without tasks.
+
+# --- Configuration: where credentials and the base URL come from
+
+# Where one setting's value came from. Arguments in code win, then a non-empty environment
+# variable, then the .env file (even an empty value there); an empty environment variable
+# is kept only when .env does not name the setting. An empty username, key or token passed
+# in code counts as not passed; an empty password passed in code is kept.
+type SettingSource = argument | environment | env_file | empty_env_file | empty_environment | unset
+
+type SettingLookup:
+  passed_in_code: Bool
+  environment_value: Bool      # set and non-empty
+  environment_empty: Bool      # set but empty
+  env_file_value: Bool         # named in .env with a non-empty value
+  env_file_empty: Bool         # named in .env with an empty value
+
+type AuthValues = Read(username: SettingSource, password: SettingSource, key: SettingSource, token: SettingSource)
+
+type BaseUrl = Configured(url: String) | NotConfigured
+
+type Credentials = Complete | Incomplete
+
+type Argument = passed | not_passed
+
+type ClientArgs:
+  credentials: Argument    # a Credentials object passed to Exo()
+  base_url: Argument
+
+type ClientSetup = ready | incomplete_credentials | no_base_url
+
+fn setting_source(s: SettingLookup) -> SettingSource:
+  return when s.passed_in_code then argument else when s.environment_value then environment else when s.env_file_value then env_file else when s.env_file_empty then empty_env_file else when s.environment_empty then empty_environment else unset
+
+# exo.settings.get_auth: the four authentication values, None where unset.
+task read_auth() -> AuthValues:
+  handler: py("exo.settings.get_auth")
+  reads: ".env"
+
+# exo.settings.get_base_url: EXO_BASE_URL, else http://EXO_IP:EXO_PORT, else ValueError.
+task read_base_url() -> BaseUrl:
+  handler: py("exo.settings.get_base_url")
+  reads: ".env"
+
+fn missing(v: SettingSource) -> Bool:
+  match v:
+    argument          => return false
+    environment       => return false
+    env_file          => return false
+    empty_env_file    => return true
+    empty_environment => return true
+    unset             => return true
+
+# The password may be empty, so only an unset password is missing.
+fn credentials(v: AuthValues) -> Credentials:
+  match v:
+    Read(username, password, key, token) => return when missing(username) or password == unset or missing(key) or missing(token) then Incomplete else Complete
+
+# Exo(): credentials first (Credentials() unless one was passed in), then the base URL
+# unless one was passed in.
+workflow configure(args: ClientArgs) -> ClientSetup:
+  match args.credentials:
+    passed     => return run base_url_setup(args)
+    not_passed => continue
+  match credentials(run read_auth()):
+    Incomplete => return ClientSetup.incomplete_credentials
+    Complete   => return run base_url_setup(args)
+
+workflow base_url_setup(args: ClientArgs) -> ClientSetup:
+  match args.base_url:
+    passed     => return ClientSetup.ready
+    not_passed => continue
+  match run read_base_url():
+    Configured(url) => return ClientSetup.ready
+    NotConfigured   => return ClientSetup.no_base_url
+
+feature pyexo.configuration:
+  why: "Connect with credentials from code, the environment or a .env file, without editing the library."
+  input: ClientArgs
+  output: ClientSetup
+  uses: configure, setting_source
+  promises:
+    - "Credentials and the base URL are looked up in this order: arguments in code, environment variables, then a .env file in the current directory."
+    - "An empty environment variable never hides a value in .env."
+    - "The base URL is EXO_BASE_URL, or http://<EXO_IP>:<EXO_PORT> when only those are set; with neither, a ValueError says what to set."
+    - "A missing username, API key or token raises ExoIncompleteAuthorisation naming each missing variable; an empty password is allowed."
+    - "The 0.1 and 0.2 INI-style .env is still read, with a DeprecationWarning."
+
+# --- Requests: what goes out, and how each response comes back
+
+# A 200, 201 or 202 body is parsed when the content-type is application/json, else bytes.
+type ResponseKind = json | other_content
+
+# Each status maps to one result. A redirect is never followed: it is an unknown status.
+type Outcome = parsed_json | raw_bytes | nothing | bad_request | unauthorised | forbidden | not_found | timeout | removed | internal_error | unknown_status
+
+fn outcome_for(status: Int, kind: ResponseKind) -> Outcome:
+  return when status == 204 then nothing else when status == 200 or status == 201 or status == 202 then success(kind) else error_for(status)
+
+fn error_for(status: Int) -> Outcome:
+  return when status == 400 then bad_request else when status == 401 then unauthorised else when status == 403 then forbidden else when status == 404 then not_found else when status == 408 then timeout else when status == 410 then removed else when status == 500 then internal_error else unknown_status
+
+fn success(kind: ResponseKind) -> Outcome:
+  match kind:
+    json          => return parsed_json
+    other_content => return raw_bytes
+
+type PreparedRequest:
+  url: String
+
+type AuthHook = SameRequest(request: PreparedRequest)
+
+# exo.basemanager._without_netrc: keeps pyexo's own Authorization header, or a login in the
+# base URL, instead of letting requests substitute a ~/.netrc login.
+task keep_configured_auth(request: PreparedRequest) -> AuthHook:
+  handler: py("exo.basemanager._without_netrc")
+
+# exo.manager.default_user_agent: "pyexo/<version> python-requests/<version>".
+task default_user_agent() -> UserAgent(text: String):
+  handler: py("exo.manager.default_user_agent")
+
+# Whether a session passed to Exo() has its own `auth` set.
+type SessionAuth = session_auth | no_session_auth
+
+type Call:
+  request: PreparedRequest
+  session: SessionAuth
+  status: Int
+  kind: ResponseKind
+
+# BaseManager._request and _send: pyexo's headers go out; a session's own auth is left to
+# requests, otherwise the hook keeps them (never a ~/.netrc login). Then the status decides
+# the result. Retries are pyexo.retries.
+workflow request(call: Call) -> Outcome:
+  match call.session:
+    session_auth    => return outcome_for(call.status, call.kind)
+    no_session_auth => continue
+  run keep_configured_auth(call.request)
+  return outcome_for(call.status, call.kind)
+
+feature pyexo.requests:
+  why: "Call any EXO endpoint and get plain Python data back, or one typed exception per failure."
+  input: Call
+  output: Outcome
+  uses: request, default_user_agent
+  promises:
+    - "Every request carries the x-myobapi-key and x-myobapi-exotoken headers and HTTP Basic authentication, unless a session passed in sets its own auth."
+    - "A JSON response comes back parsed, any other content as bytes, and 204 as None."
+    - "Statuses 400, 401, 403, 404, 408, 410 and 500 raise ExoBadRequest, ExoUnauthorised, ExoForbidden, ExoNotFound, ExoTimeout, ExoRemoved and ExoInternalError; any other unsuccessful status raises ExoExceptionUnknown; each keeps the HTTP response."
+    - "A redirect is never followed, so credential headers are never sent to the host a Location header names."
+    - "A ~/.netrc login never replaces the configured credentials; auth set on a session passed in, or a login in the base URL, is used instead of them."
+    - "Ids passed to get() and delete() are percent-encoded into one path segment; an empty id, . and .. are rejected."
+    - "Per-request headers never change the shared credentials."
+
+# --- Retries: one policy, one budget
+
+# The `retries` argument: a positive count, 0 or None, or a urllib3 Retry.
+type RetrySetting = a_count | zero_or_none | a_retry
+
+type RetryPolicy = from_session_adapter | backoff_on_429_502_503_504 | no_retries | as_given
+
+type RetryChoice:
+  session: Session
+  url: String
+  session_adapter_retries: Bool    # a session passed in already has an adapter retry policy
+  setting: RetrySetting
+  backoff_factor: Duration
+
+fn retry_policy(c: RetryChoice) -> RetryPolicy:
+  return when c.session_adapter_retries then from_session_adapter else policy_for(c.setting)
+
+fn policy_for(s: RetrySetting) -> RetryPolicy:
+  match s:
+    a_count      => return backoff_on_429_502_503_504
+    zero_or_none => return no_retries
+    a_retry      => return as_given
+
+type Session:
+  base_url: String
+
+type Policy = Built(policy: RetryPolicy)
+
+# _sleep gets the response for a retryable status, and none after a connection or read error.
+type MaybeResponse = a_response(status: Int) | no_response
+
+# exo.session.make_policy(retries, backoff_factor)
+task make_policy(setting: RetrySetting, backoff_factor: Duration) -> Policy:
+  handler: py("exo.session.make_policy")
+
+# exo.session.resolve_policy(session, url, retries, backoff_factor): takes over a session
+# adapter's own retries and switches the adapter off, so retries are never doubled.
+task resolve_policy(session: Session, url: String, setting: RetrySetting, backoff_factor: Duration) -> Policy:
+  handler: py("exo.session.resolve_policy")
+
+type Wait = Slept | NoWait
+
+# exo.basemanager._sleep(retry, response): Retry-After when a response sent one, else the
+# backoff; capped at 60s.
+task wait_before_retry(policy: RetryPolicy, response: MaybeResponse) -> Wait:
+  handler: py("exo.basemanager._sleep")
+
+# Exo(): resolve_policy picks the policy once; it is shared by every manager of the client.
+workflow choose_retry_policy(c: RetryChoice) -> RetryPolicy:
+  run resolve_policy(c.session, c.url, c.setting, c.backoff_factor)
+  return retry_policy(c)
+
+feature pyexo.retries:
+  why: "Ride out a busy or flaky EXO server without retrying a write the server may already have taken."
+  input: RetryChoice
+  output: RetryPolicy
+  uses: choose_retry_policy, make_policy, wait_before_retry
+  promises:
+    - "Responses 429, 502, 503 and 504, connect errors and read errors share one budget of 3 retries by default, with exponential backoff."
+    - "Retry-After is honoured, and a wait longer than 60 seconds is clamped to 60."
+    - "The built-in policy never retries POST after the server may have received it; a Retry passed in can opt in."
+    - "retries=0 or None turns retrying off; a urllib3 Retry passed in is used as given."
+    - "If a session passed in has its own adapter retry policy, that policy is used and the adapter stops retrying, so retries are never doubled."
+
+# --- Objects and paging (methods on Exo and BaseManager, not bindable yet)
+
+type ObjectName:
+  name: String
+  known: Bool          # an EXO or List API object name, any case
+  close_match: Bool    # difflib finds a close known name
+
+type ObjectAccess = manager | attribute_error_with_suggestion | attribute_error
+
+fn object_access(n: ObjectName) -> ObjectAccess:
+  return when n.known then manager else when n.close_match then attribute_error_with_suggestion else attribute_error
+
+# Exo.__getattr__: a known name gets its cached Manager; anything else is an AttributeError.
+workflow lookup_object(n: ObjectName) -> ObjectAccess:
+  return object_access(n)
+
+feature pyexo.objects:
+  why: "Reach every EXO object as a lowercase attribute with the same list, get, search, save, put and delete calls."
+  input: ObjectName
+  output: ObjectAccess
+  uses: lookup_object
+  promises:
+    - "Every EXO object is a lowercase attribute (exo.debtor, exo.stockitem), created on first use and cached; List API objects are also under exo.listAPI."
+    - "An unknown object name raises AttributeError, with a suggestion when a known name is close."
+    - "A plural object name passed to Manager still works, with a DeprecationWarning."
+    - "All managers of one Exo share one requests.Session; a session passed in is left for the caller to close."
+
+# One step of BaseManager._pages, after fetching a page.
+type PageRequest:
+  empty: Bool
+  past_max_pages: Bool
+  same_as_previous: Bool
+  second_page_of_short_listing: Bool   # page 2, and the repeated listing is shorter than page_size
+
+type Paging = done | yield_items | pagination_error
+
+fn page_step(p: PageRequest) -> Paging:
+  return when p.empty then done else when p.past_max_pages then pagination_error else when p.same_as_previous and p.second_page_of_short_listing then done else when p.same_as_previous then pagination_error else yield_items
+
+workflow next_page(p: PageRequest) -> Paging:
+  return page_step(p)
+
+feature pyexo.pagination:
+  why: "Walk a whole EXO listing without knowing how many pages it has."
+  input: PageRequest
+  output: Paging
+  uses: next_page
+  promises:
+    - "iter_all() fetches pages until one comes back empty."
+    - "An endpoint that ignores paging and returned a short first page is read once, not forever."
+    - "Any other repeated page, or more pages than max_pages, raises ExoPaginationError."
+    - "Passing page or pagesize in params to iter_all() raises ValueError."
+
+# --- Where it is going (from the public README and CHANGELOG; Nzira v0 cannot mark a
+# declaration as planned, so these stay as comments):
+#   planned: pyexo.configuration drops the INI-style .env reader in a later release.
+#   planned: pyexo.objects drops plural object names passed to Manager.
+#
+# --- Deploy target (not declarable in v0: no surface for a library and no backend for a
+# package index): pyexo is the `pyexo` Python package (pyproject.toml), built with
+# `python -m build`, Python 3.11 or newer, depending on requests and urllib3.

@@ -157,5 +157,9 @@ $ scripts/check.sh   # ruff, mypy --strict, pytest with coverage
 
 Tests run against mocked HTTP and hand-written fixtures; no EXO server is needed.
 
+What the library promises and the decisions it makes are written as a [Nzira](https://nzira.dev) spec in
+[`nzira/`](nzira/pyexo.nzr), with its code bindings in `nzira.json`. Check it with `nzira check nzira` and
+`nzira drift nzira --repo .`; the test suite also checks that each bound function exists.
+
 ## Requirements
 Python 3.11 or newer and the `requests` package.

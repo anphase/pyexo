@@ -1,0 +1,2 @@
+include nzira.json
+recursive-include nzira *.nzr
