@@ -33,7 +33,7 @@ type Argument = passed | not_passed
 
 type ClientArgs:
   credentials: Argument    # a Credentials object passed to Exo()
-  base_url: Argument
+  base_url: Argument       # passed means a non-empty base_url
 
 type ClientSetup = ready | incomplete_credentials | no_base_url
 
@@ -153,7 +153,7 @@ feature pyexo.requests:
   uses: request, default_user_agent
   promises:
     - "Every request carries the x-myobapi-key and x-myobapi-exotoken headers and HTTP Basic authentication, unless a session passed in sets its own auth."
-    - "A JSON response comes back parsed, any other content as bytes, and 204 as None."
+    - "A response whose content-type starts with application/json comes back parsed, any other content as bytes, and 204 as None."
     - "Statuses 400, 401, 403, 404, 408, 410 and 500 raise ExoBadRequest, ExoUnauthorised, ExoForbidden, ExoNotFound, ExoTimeout, ExoRemoved and ExoInternalError; any other unsuccessful status raises ExoExceptionUnknown; each keeps the HTTP response."
     - "A redirect is never followed, so credential headers are never sent to the host a Location header names."
     - "A ~/.netrc login never replaces the configured credentials; auth set on a session passed in, or a login in the base URL, is used instead of them."
@@ -218,11 +218,11 @@ feature pyexo.retries:
   output: RetryPolicy
   uses: choose_retry_policy, make_policy, wait_before_retry
   promises:
-    - "Responses 429, 502, 503 and 504, connect errors and read errors share one budget of 3 retries by default, with exponential backoff."
+    - "Responses 429, 502, 503 and 504 (and a 413 that sends Retry-After), connect errors and read errors share one budget of 3 retries by default, with exponential backoff."
     - "Retry-After is honoured, and a wait longer than 60 seconds is clamped to 60."
-    - "The built-in policy never retries POST after the server may have received it; a Retry passed in can opt in."
+    - "The built-in policy does not retry POST after a read error, a read timeout or a retryable status; a Retry passed in can opt in."
     - "retries=0 or None turns retrying off; a urllib3 Retry passed in is used as given."
-    - "If a session passed in has its own adapter retry policy, that policy is used and the adapter stops retrying, so retries are never doubled."
+    - "If the adapter a session passed in uses for the base URL has its own retry policy, that policy is used and the adapter stops retrying, so retries are never doubled."
 
 # --- Objects and paging (methods on Exo and BaseManager, not bindable yet)
 
@@ -273,8 +273,8 @@ feature pyexo.pagination:
   uses: next_page
   promises:
     - "iter_all() fetches pages until one comes back empty."
-    - "An endpoint that ignores paging and returned a short first page is read once, not forever."
-    - "Any other repeated page, or more pages than max_pages, raises ExoPaginationError."
+    - "An endpoint that ignores paging and returned a short first page is yielded once, not forever."
+    - "Any other page that repeats the one before it, or more pages than max_pages, raises ExoPaginationError."
     - "Passing page or pagesize in params to iter_all() raises ValueError."
 
 # --- Where it is going (from the public README and CHANGELOG; Nzira v0 cannot mark a

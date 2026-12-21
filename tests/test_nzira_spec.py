@@ -6,13 +6,15 @@ bindings honest in the normal test run, without Node or the CLI.
 
 import importlib
 import inspect
+import json
 import re
 from pathlib import Path
 
 import pytest
 
-SPEC_DIR = Path(__file__).resolve().parent.parent / "nzira"
-TASK = re.compile(r"^task\s+(\w+)\(([^)]*)\)")
+ROOT = Path(__file__).resolve().parent.parent
+SPEC_DIR = ROOT / "nzira"
+TASK = re.compile(r"^task\s+([\w.]+)\(([^)]*)\)")
 PY_HANDLER = re.compile(r"^\s+handler:\s*py\(\"([\w.]+)\"\)", re.M)
 
 
@@ -27,7 +29,7 @@ def bindings(text: str) -> list[tuple[str, int, str]]:
     return found
 
 
-SPEC = "".join(p.read_text() for p in sorted(SPEC_DIR.glob("*.nzr")))
+SPEC = "\n".join(p.read_text() for p in sorted(SPEC_DIR.glob("*.nzr")))
 BINDINGS = bindings(SPEC)
 
 
@@ -37,11 +39,19 @@ def test_bindings_reads_tasks_and_their_parameters():
     text += 'task c(x: Int) -> Done:\n  handler: agent("writer")\n'
     text += 'task d(x: Int) -> Done:\n  reads: ".env"\n\n  handler: py("exo.m.h")\n'
     text += 'fn e(x: Int) -> Bool:\n  return true\n  # handler: py("exo.m.i")\n'
-    assert bindings(text) == [("a", 2, "exo.m.f"), ("b", 0, "exo.m.g"), ("d", 1, "exo.m.h")]
+    text += 'task f.g(x: Int) -> Done:\n  handler: py("exo.m.j")\n'
+    found = [("a", 2, "exo.m.f"), ("b", 0, "exo.m.g"), ("d", 1, "exo.m.h"), ("f.g", 1, "exo.m.j")]
+    assert bindings(text) == found
 
 
 def test_the_spec_binds_python_tasks():
     assert len(BINDINGS) >= 7
+
+
+def test_nzira_json_maps_each_handler_prefix_to_a_directory():
+    handlers = json.loads((ROOT / "nzira.json").read_text())["handlers"]
+    for _, _, handler in BINDINGS:
+        assert (ROOT / handlers[handler.split(".")[0]]).is_dir(), handler
 
 
 def problem(task: str, count: int, handler: str) -> str | None:
