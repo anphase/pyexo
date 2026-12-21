@@ -8,8 +8,13 @@ from urllib.parse import quote
 
 import requests
 from requests.auth import HTTPBasicAuth
+from urllib3.exceptions import (
+    ConnectTimeoutError,
+    InvalidHeader,
+    MaxRetryError,
+    ProxyError,
+)
 from urllib3.exceptions import HTTPError as Urllib3Error
-from urllib3.exceptions import InvalidHeader, MaxRetryError
 from urllib3.util.retry import Retry
 
 from .auth import Credentials
@@ -60,6 +65,30 @@ def _sleep(retry: Retry, response: requests.Response | None) -> None:
     wait = min(wait, MAX_RETRY_AFTER)
     if wait > 0:
         time.sleep(wait)
+
+
+def _cause(error: Exception) -> Exception:
+    """The urllib3 error under a requests one (what ``Retry`` counts), else the error."""
+    cause = error.args[0] if error.args else None
+    if isinstance(cause, MaxRetryError):
+        cause = cause.reason
+    return cause or error
+
+
+def _may_resend(retry: Retry, method: str, cause: Exception) -> bool:
+    """Whether a request that failed with ``cause`` may be sent again.
+
+    Always after a connect error (to the server or a proxy), which the server never saw;
+    otherwise only for a method in the policy's ``allowed_methods``. ``Retry.increment``
+    gates read errors by method but counts the rest (a TLS error, say) as ``other``.
+    """
+    if isinstance(cause, ProxyError):
+        cause = cause.original_error
+    # requests' own: a session of the caller's may raise it with no urllib3 error under it.
+    if isinstance(cause, ConnectTimeoutError | requests.ConnectTimeout):
+        return True
+    allowed = retry.allowed_methods
+    return not allowed or method.upper() in allowed
 
 
 def _without_netrc(request: requests.PreparedRequest) -> requests.PreparedRequest:
@@ -195,7 +224,9 @@ class BaseManager:
         One policy covers connect errors, read errors (a connection that drops while the
         body downloads included) and retryable statuses, so the retry budget is shared
         and ``total``/``connect``/``read``/``status``, ``allowed_methods``,
-        ``status_forcelist`` and backoff are all honoured. When retries run out a
+        ``status_forcelist`` and backoff are all honoured. A method outside
+        ``allowed_methods`` (POST by default) is only sent again after a connect error,
+        when the server cannot have received it. When retries run out a
         transport error is re-raised and a retryable status response is returned for the
         normal error mapping.
         """
@@ -222,11 +253,11 @@ class BaseManager:
             except RETRYABLE_ERRORS as error:
                 if response is not None:
                     response.close()
-                cause = error.args[0] if error.args else None
-                if isinstance(cause, MaxRetryError):
-                    cause = cause.reason
+                cause = _cause(error)
+                if not _may_resend(retry, method, cause):
+                    raise
                 try:
-                    retry = retry.increment(method, uri, error=cause or error)
+                    retry = retry.increment(method, uri, error=cause)
                 except Urllib3Error:  # includes MaxRetryError
                     raise error from None
                 _sleep(retry, None)

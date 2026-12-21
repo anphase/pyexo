@@ -220,7 +220,7 @@ feature pyexo.retries:
   promises:
     - "Responses 429, 502, 503 and 504 (and a 413 that sends Retry-After), connect errors and read errors share one budget of 3 retries by default, with exponential backoff."
     - "Retry-After is honoured, and a wait longer than 60 seconds is clamped to 60."
-    - "The built-in policy does not retry POST after a read error, a read timeout or a retryable status; a Retry passed in can opt in."
+    - "POST is never retried after the server may have received it: only after a connect error, never after a TLS error, a read error, a read timeout or a retryable status; a Retry passed in whose allowed_methods include POST opts in."
     - "retries=0 or None turns retrying off; a urllib3 Retry passed in is used as given."
     - "If the adapter a session passed in uses for the base URL has its own retry policy, that policy is used and the adapter stops retrying, so retries are never doubled."
 

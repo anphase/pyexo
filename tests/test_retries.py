@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import ConnectTimeoutError
 from urllib3.util.retry import Retry
 
 from exo import Exo
@@ -15,6 +16,11 @@ from exo.session import make_policy, resolve_policy
 class Handler(BaseHTTPRequestHandler):
     script: list[tuple[int, dict[str, str]]] = []
     seen: list[str] = []
+    connections = 0
+
+    def setup(self) -> None:
+        type(self).connections += 1
+        super().setup()
 
     def _respond(self) -> None:
         type(self).seen.append(self.command)
@@ -44,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server():
-    Handler.script, Handler.seen = [], []
+    Handler.script, Handler.seen, Handler.connections = [], [], 0
     httpd = HTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(
         target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
@@ -60,6 +66,10 @@ TRUNCATED = (200, {"X-Truncate": "1"})
 
 def get(exo):
     return exo.debtor.all()
+
+
+def save(exo):
+    return exo.salesorder.save({"a": 1})
 
 
 def test_transient_statuses_are_retried_until_success(credentials, server):
@@ -201,14 +211,65 @@ def test_a_custom_retry_with_a_status_forcelist_ends_in_an_exo_error(credentials
     assert len(Handler.seen) == 3
 
 
-def test_connect_errors_are_retried_then_raised(credentials, sleeps):
+def closed_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    with Exo(credentials, base_url=f"http://127.0.0.1:{port}", backoff_factor=1, retries=2) as exo:
+        return probe.getsockname()[1]
+
+
+@pytest.mark.parametrize("call", [get, save])
+def test_connect_errors_are_retried_then_raised(credentials, sleeps, call):
+    url = f"http://127.0.0.1:{closed_port()}"
+    with Exo(credentials, base_url=url, backoff_factor=1, retries=2) as exo:
         with pytest.raises(requests.exceptions.ConnectionError):
-            get(exo)
+            call(exo)
     assert sleeps == [2]  # two retries: none before the first, then 1 * 2
+
+
+@pytest.mark.parametrize("cause", [(ConnectTimeoutError("timed out"),), ()])
+def test_a_post_is_sent_again_after_a_connect_timeout(credentials, monkeypatch, cause):
+    sent = []
+
+    def request(self, *args, **kwargs):
+        sent.append(args)
+        raise requests.exceptions.ConnectTimeout(*cause)
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    with Exo(credentials, base_url="http://exo.test", retries=2) as exo:
+        with pytest.raises(requests.exceptions.ConnectTimeout):
+            save(exo)
+    assert len(sent) == 3
+
+
+def test_a_post_is_sent_again_when_the_proxy_cannot_be_reached(credentials, server, sleeps):
+    session = requests.Session()
+    session.proxies = {"http": f"http://127.0.0.1:{closed_port()}"}
+    with Exo(credentials, base_url=server, session=session, retries=2) as exo:
+        with pytest.raises(requests.exceptions.ProxyError):
+            save(exo)
+    assert len(sleeps) == 1 and Handler.seen == []
+
+
+@pytest.mark.parametrize(
+    "call, retries, sends",
+    [
+        (save, 3, 1),
+        (get, 3, 4),
+        (save, Retry(2, allowed_methods=None), 3),
+        (save, Retry(2, allowed_methods=frozenset({"POST"})), 3),
+    ],
+    ids=["post", "get", "post-any-method-retry", "post-allowed-by-retry"],
+)
+def test_only_a_method_the_policy_retries_is_sent_again_after_a_tls_error(
+    credentials, server, call, retries, sends
+):
+    # https:// at a plain HTTP server: every send gets as far as the server, then fails TLS.
+    url = server.replace("http://", "https://", 1)
+    with Exo(credentials, base_url=url, retries=retries) as exo:
+        with pytest.raises(requests.exceptions.SSLError):
+            call(exo)
+    assert Handler.connections == sends
+    assert Handler.seen == []
 
 
 def test_a_session_adapter_policy_is_taken_over(credentials, server):

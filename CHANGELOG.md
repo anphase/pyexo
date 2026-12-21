@@ -6,6 +6,11 @@ and the project uses [semantic versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-22: `save()` is no longer sent again after a TLS error. With the default retry policy a `POST`
+  that failed with `requests`' `SSLError` was re-sent up to 3 times, though the server may already have
+  taken the write. A method outside the policy's `allowed_methods` is now sent again only after a
+  connect error, when the request never reached the server; a `Retry` whose `allowed_methods` include
+  `POST` still retries it.
 - 2026-12-14: a `~/.netrc` entry no longer replaces the configured username and password. `requests`
   looks the host up in `~/.netrc` when a request has no `auth`, and a `default` entry matches every host,
   so that login was sent to the EXO server in place of the configured one. `auth` set on a session you
